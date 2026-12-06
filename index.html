@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
+<title>Scardycat</title>
+<style>
+/* Layout: full-screen first-person view, small HUD on top, hint at bottom. Single bright-facility look. */
+:root{--wall:#d8d6ce;--ink:#2a2c2b;--panel:rgba(245,244,238,.9);--warn:#8a2a22;color-scheme:light}
+html,body{height:100%;margin:0;overflow:hidden;background:var(--wall);color:var(--ink);font-family:"Courier New",monospace}
+#game{position:fixed;inset:0;touch-action:none;user-select:none;-webkit-user-select:none}
+canvas{display:block}
+.chip{position:fixed;background:var(--panel);border:1px solid var(--ink);padding:6px 9px;font-size:12px;pointer-events:none}
+#info{top:calc(env(safe-area-inset-top,0px) + 10px);left:10px}
+#reset{top:calc(env(safe-area-inset-top,0px) + 10px);right:10px;pointer-events:auto;font:inherit;font-size:12px;color:var(--ink)}
+#hint{bottom:calc(env(safe-area-inset-bottom,0px) + 12px);left:16px;right:16px;text-align:center;line-height:1.5}
+.pad{position:fixed;width:70px;height:70px;margin:-35px;border:2px solid var(--ink);border-radius:50%;pointer-events:none;opacity:.5}
+#colorbtn{top:calc(env(safe-area-inset-top,0px) + 48px);right:10px;pointer-events:auto;font:inherit;font-size:12px;color:var(--ink)}
+#colors{position:fixed;top:calc(env(safe-area-inset-top,0px) + 86px);left:10px;right:10px;background:var(--panel);border:1px solid var(--ink);padding:8px 12px;font-size:13px}
+#colors{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+#colors button{display:flex;align-items:center;gap:8px;min-height:42px;padding:4px 8px;font:inherit;font-size:13px;color:var(--ink);background:#fff;border:1px solid var(--ink);border-radius:10px;text-align:left}
+#colors button[aria-pressed=true]{background:#ffe1e6;border-width:3px}
+#colors i{flex:none;width:26px;height:26px;border-radius:50%;border:1px solid var(--ink)}
+#warn[hidden]{display:none}
+#attack{left:50%;transform:translateX(-50%);bottom:calc(env(safe-area-inset-bottom,0px) + 18px);min-width:11em;min-height:52px;pointer-events:auto;font:inherit;font-size:15px;font-weight:bold;color:#fff;background:#8a2a22;touch-action:manipulation}
+#attack:disabled{background:#6d6a66}
+#mp,#mp span{display:flex;flex-wrap:wrap;gap:10px;justify-content:center}
+#code{width:6em;font:inherit;font-size:16px;text-align:center}
+#room{top:calc(env(safe-area-inset-top,0px) + 48px);left:10px}
+#warn{position:fixed;inset:0;z-index:20;background:#12100f;color:#eeeae2;display:flex;flex-direction:column;justify-content:center;align-items:center;gap:18px;padding:24px;text-align:center;overflow:auto}
+#warn h1{margin:0;font-size:clamp(28px,9vw,40px);letter-spacing:.12em;color:#d8453a}
+#warn p{margin:0;max-width:34em;line-height:1.6;font-size:14px}
+#warn button{font:inherit;font-size:16px;padding:12px 28px;background:#eeeae2;color:#12100f;border:0;cursor:pointer}
+</style>
+<style>body{margin:0}[hidden]{display:none!important}</style>
+</head>
+<body>
+<div id="warn"><h1>SCARDYCAT</h1>
+<p><b>Content warning:</b> intense fictional horror, creature attacks, blood effects, disturbing death animations, frightening imagery, unsettling audio and flickering lights.</p>
+<button id="enter">I understand, play solo</button>
+<button id="monster">I understand, be the monster</button>
+<div id="mp"><button id="host">Host a room</button><span><input id="code" inputmode="numeric" maxlength="4" placeholder="Code" aria-label="Room code"><button id="join">Join</button></span></div>
+<p id="netnote" role="status"></p></div>
+<div id="game"></div>
+<button class="chip" id="attack" hidden>ATTACK</button>
+<div class="chip" id="room" hidden></div>
+<button class="chip" id="colorbtn">Breed 🐾</button>
+<div id="colors" hidden></div>
+<div class="chip" id="info">Loading test room…</div>
+<button class="chip" id="reset">Reset</button>
+<div class="chip" id="hint"><b>Press a surface and your hand grabs that spot.</b><br>Drag to pull yourself. Let go mid-drag to fling.<br>Your arms are the only way to turn.<br>Sideways drag turns. Two hands, opposite ways, turns faster.</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.4/peerjs.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const box=document.getElementById('game'),info=document.getElementById('info'),hint=document.getElementById('hint');
+if(!window.THREE){info.textContent='3D library failed to load. Check your connection.';throw 0}
+const R=new THREE.WebGLRenderer({antialias:true});R.setPixelRatio(Math.min(devicePixelRatio,1.5));box.appendChild(R.domElement);
+const S=new THREE.Scene();S.background=new THREE.Color(0xd8d6ce);S.fog=new THREE.Fog(0xd8d6ce,18,60);
+const C=new THREE.PerspectiveCamera(75,1,.05,100);C.rotation.order='YXZ';S.add(C);
+function size(){R.setSize(innerWidth,innerHeight);C.aspect=innerWidth/innerHeight;C.updateProjectionMatrix()}
+addEventListener('resize',size);size();
+S.add(new THREE.HemisphereLight(0xffffff,0x77756e,.85));
+const sun=new THREE.DirectionalLight(0xffffff,.35);sun.position.set(3,8,2);S.add(sun);
+const mat=c=>new THREE.MeshLambertMaterial({color:c});
+function block(x,y,z,w,h,d,c){const m=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),mat(c));m.position.set(x,y,z);S.add(m);
+ m.add(new THREE.LineSegments(new THREE.EdgesGeometry(m.geometry),new THREE.LineBasicMaterial({color:0x55574f})));return m}
+// floor zones: grip = push strength, drag = how fast you stop
+const zones=[{n:'Metal',x:-18,z:-30,w:7,d:8,c:0x7d868a,g:1,f:1.7},{n:'Ice',x:-18,z:-4,w:7,d:6,c:0xcfeaf2,g:.55,f:.1},{n:'Mud',x:18,z:-30,w:7,d:8,c:0x6e5a43,g:.45,f:8},{n:'Wood',x:-14,z:-15,w:6,d:6,c:0xa8855c,g:.8,f:3}];
+const solids=[];
+function solid(x,y,z,w,h,d,c){const m=block(x,y,z,w,h,d,c);solids.push({x0:x-w/2,x1:x+w/2,y1:y+h/2,z0:z-d/2,z1:z+d/2});return m}
+//MAP-START
+const WHITE=0xe6e4dc,BEIGE=0xcfc6b2,GREY=0xb6b8b4,STEEL=0x7d868a,DARK=0x55595a;
+block(0,-.5,-10,60.6,1,60.6,0xa9a8a1);
+for(let i=-30;i<=30;i+=3){block(i,.002,-16,.03,.001,48,0x8d8c86);if(i>=-40&&i<=6)block(0,.002,i-9,60,.001,.03,0x8d8c86)}
+zones.forEach(z=>block(z.x,.01,z.z,z.w,.02,z.d,z.c));
+const wall=(x0,x1,z0,z1,c=WHITE)=>solid((x0+x1)/2,2.5,(z0+z1)/2,x1-x0,5,z1-z0,c);
+const crate=(x,z,w,h,d,c)=>solid(x,h/2,z,w,h,d,c);
+// outer shell
+wall(-30.6,-30,-40,8,BEIGE);wall(30,30.6,-40,8,WHITE);wall(-30.6,30.6,-40.6,-40,GREY);
+wall(-30,-7,7.7,8.3);wall(7,30,7.7,8.3);
+// starting safe zone and its door
+wall(-7,-.5,7.7,8.3);wall(3.5,7,7.7,8.3);wall(-7.6,-7,7.7,20);wall(7,7.6,7.7,20);wall(-7.6,7.6,20,20.6,BEIGE);
+block(0,.012,14.1,13.9,.02,11.7,0x9fc4a4);
+for(const x of[3,5.6])crate(x,18.8,2,.55,1,0x8c7b66);
+// central halls, with wide doorways into each wing
+for(const x of[-10,10]){wall(x-.3,x+.3,-20,-9,BEIGE);wall(x-.3,x+.3,-4,8,BEIGE)}
+wall(-30,-22,-20.3,-19.7,GREY);wall(-17,-3,-20.3,-19.7,GREY);wall(3,17,-20.3,-19.7,GREY);wall(22,30,-20.3,-19.7,GREY);
+for(const x of[-5,5])for(const z of[1,-12])crate(x,z,1,4.8,1,GREY);
+crate(-7.5,-15.5,2.5,.8,2.5,STEEL);crate(7.5,-15.5,2.5,1.6,2.5,STEEL);
+// recreation wing: things to climb
+crate(-15,3,3,.7,3,0xbdbcb5);crate(-18.5,3,3,1.4,3,0xbdbcb5);crate(-22,3,3,2.1,3,0xbdbcb5);crate(-26,3,3.5,2.8,3.5,0xbdbcb5);
+crate(-26,-4,3,2.2,7,0x9a9d9c);crate(-26,-13,5,1.5,5,0xbdbcb5);
+for(let i=0;i<4;i++)crate(-21+i*2.6,-15.5+(i%2)*2,1.2,.6+i*.55,1.2,0x8f7a5e);
+crate(-15,-9,.4,.9,6,STEEL);
+// research wing: labs, benches and observation windows
+const glass=new THREE.MeshLambertMaterial({color:0xbfe0e8,transparent:true,opacity:.28,depthWrite:false});
+const pane=(x,z,w,d)=>{crate(x,z,w,.9,d,WHITE);solid(x,1.85,z,w*.98,1.9,d*.8,0xbfe0e8).material=glass};
+pane(20,4,.4,7.4);pane(22.4,-14,.4,11);pane(25,-3,9.6,.4);pane(15,-8.4,4,.4);
+for(const[x,z]of[[24,4],[27,1],[24,-12],[27,-17],[14,-15]]){crate(x,z,2.4,.95,1.1,0xd9dcda);block(x-.5,1.12,z,.4,.34,.4,0x3d5960);block(x+.6,1.05,z,.25,.2,.25,0x7b8f6a)}
+crate(29,-8,1.2,2.4,4,STEEL);
+// maintenance wing: machinery, tanks, pipes and catwalks
+for(const[x,z,h]of[[-24,-26,2.2],[-24,-35,1.4],[-12,-31,2.6],[12,-26,1.8],[12,-35,2.6],[24,-31,2.2]]){crate(x,z,3.6,h,3,0x6f7775);block(x,h+.12,z,1.2,.24,1.2,0xc08a2e)}
+crate(-5,-34,7,1,1,STEEL);crate(5,-27,7,1,1,STEEL);crate(0,-37,5,2,2.4,0x8a8f8c);
+const pipeMat=[mat(0x8d9492),mat(0xa0583c),mat(0xc9b36a)];
+for(let i=0;i<3;i++){const o=new THREE.Mesh(new THREE.CylinderGeometry(.16,.16,59,10),pipeMat[i]);o.rotation.z=Math.PI/2;o.position.set(0,3.2+i*.45,-39.6+i*.05);S.add(o)}
+for(let x=-27;x<=27;x+=9){const o=new THREE.Mesh(new THREE.CylinderGeometry(.22,.22,19.6,10),pipeMat[(x+27)/9%3]);o.rotation.x=Math.PI/2;o.position.set(x,4.5,-30);S.add(o)}
+// fluorescent lights
+for(let x=-25;x<=25;x+=10)for(let z=-35;z<=5;z+=10)block(x,4.95,z,2.4,.08,.5,0xffffff).material=new THREE.MeshBasicMaterial({color:0xffffff});
+block(0,4.95,14,2.4,.08,.5,0xffffff).material=new THREE.MeshBasicMaterial({color:0xffffff});
+function sign(text,x,y,z,turn,bg='#34484e'){const c=document.createElement('canvas');c.width=512;c.height=96;const g=c.getContext('2d');g.fillStyle=bg;g.fillRect(0,0,512,96);g.fillStyle='#fff';g.font='bold 52px monospace';g.textAlign='center';g.fillText(text,256,66);
+ const o=new THREE.Mesh(new THREE.PlaneGeometry(3.6,.68),new THREE.MeshBasicMaterial({map:new THREE.CanvasTexture(c)}));o.position.set(x,y,z);o.rotation.y=turn;S.add(o)}
+sign('EXIT SAFE ZONE',1.5,3,8.32,0,'#2f6b3a');sign('SAFE ZONE',1.5,3,7.68,Math.PI,'#2f6b3a');
+sign('RECREATION',-9.68,3,-6.5,Math.PI/2);sign('RESEARCH',9.68,3,-6.5,-Math.PI/2);sign('MAINTENANCE',0,3,-19.68,0,'#7a4a24');
+sign('CENTRAL HALL',-10.32,3,-6.5,-Math.PI/2);sign('CENTRAL HALL',10.32,3,-6.5,Math.PI/2);
+const roofMat=new THREE.MeshLambertMaterial({color:0xcfcdc5,emissive:0x45433f});
+block(0,5.15,-16.3,61.2,.3,48.6,0xcfcdc5).material=roofMat;block(0,5.15,14.3,15.2,.3,12.6,0xcfcdc5).material=roofMat;
+for(let x=-27;x<=27;x+=6)block(x,4.97,-16,.12,.05,48,0x8d8c86);
+
+// ---- clutter: pipes, vents and crates. The layout is seeded, so every player gets the same map
+let seed=20261205;const rnd=()=>{seed=(seed*1664525+1013904223)>>>0;return seed/4294967296},between=(a,b)=>a+(b-a)*rnd();
+const keepOut=[[-12.5,-7.5,-10.5,-2.5],[7.5,12.5,-10.5,-2.5],[-23,-16,-23,-17],[-4,4,-23,-17],[16,23,-23,-17],[-1,5,-19,-13],[-6,0,-8,-2],[-1.5,4.5,2,7.6]];
+const hitsKeep=(x0,x1,z0,z1)=>keepOut.some(k=>x0<k[1]&&x1>k[0]&&z0<k[3]&&z1>k[2]);
+const touching=(x0,x1,z0,z1,m)=>solids.some(b=>x0-m<b.x1&&x1+m>b.x0&&z0-m<b.z1&&z1+m>b.z0);
+function findSpot(w,d,m){for(let i=0;i<60;i++){const x=between(-28.5,28.5),z=between(-38.5,4.8),x0=x-w/2,x1=x+w/2,z0=z-d/2,z1=z+d/2;
+ if(!hitsKeep(x0,x1,z0,z1)&&!touching(x0,x1,z0,z1,m))return{x,z}}return null}
+//CRATE-START
+// crates slide when shoved, as long as there is room and nothing is holding on to them
+function crateFree(c,x0,x1,z0,z1){if(x0<-29.8||x1>29.8||z0<-39.8||z1>7.4)return false;
+ return !solids.some(b=>b!==c&&x0<b.x1&&x1>b.x0&&z0<b.z1&&z1>b.z0)}
+function moveCrate(c,dx,dz){const x0=c.x0+dx,x1=c.x1+dx,z0=c.z0+dz,z1=c.z1+dz;if(!crateFree(c,x0,x1,z0,z1))return false;
+ c.x0=x0;c.x1=x1;c.z0=z0;c.z1=z1;if(c.m){c.m.position.x+=dx;c.m.position.z+=dz}return true}
+// a creature that is stuck behind a crate knocks it aside
+function shoveNear(o){let best=null,bd=1.5;for(const b of solids)if(b.movable){const d=Math.hypot(o.x-(b.x0+b.x1)/2,o.z-(b.z0+b.z1)/2);if(d<bd){bd=d;best=b}}
+ if(best){const dx=(best.x0+best.x1)/2-o.x,dz=(best.z0+best.z1)/2-o.z,l=Math.hypot(dx,dz)||1;
+  moveCrate(best,dx/l*.5,dz/l*.5)||moveCrate(best,dx/l*.5,0)||moveCrate(best,0,dz/l*.5)}}
+//CRATE-END
+const dec=m=>{m.userData.nograb=true;return m};
+const ghost=()=>new THREE.MeshBasicMaterial({transparent:true,opacity:0,depthWrite:false});
+const art2=(w,h,draw)=>{const c=document.createElement('canvas');c.width=w;c.height=h;draw(c.getContext('2d'));return new THREE.CanvasTexture(c)};
+const crateTex=art2(128,128,g=>{g.fillStyle='#9a7448';g.fillRect(0,0,128,128);
+ for(let i=0;i<5;i++){g.fillStyle=i%2?'#8c6a40':'#a47c4c';g.fillRect(0,i*26,128,24)}
+ g.strokeStyle='rgba(40,25,10,.5)';g.lineWidth=2;for(let i=0;i<=5;i++){g.beginPath();g.moveTo(0,i*26);g.lineTo(128,i*26);g.stroke()}
+ g.lineWidth=10;g.strokeStyle='#6d4f2c';g.strokeRect(5,5,118,118);g.beginPath();g.moveTo(5,5);g.lineTo(123,123);g.moveTo(123,5);g.lineTo(5,123);g.stroke();
+ for(let i=0;i<400;i++){g.fillStyle='rgba(0,0,0,'+(i%9)*.012+')';g.fillRect((i*47)%128,(i*29)%128,1,3+i%8)}});
+const ventTex=art2(128,96,g=>{g.fillStyle='#2b2f30';g.fillRect(0,0,128,96);for(let i=0;i<8;i++){g.fillStyle='#8d9597';g.fillRect(8,9+i*10,112,5);g.fillStyle='#161819';g.fillRect(8,14+i*10,112,3)}
+ g.strokeStyle='#a6adaf';g.lineWidth=6;g.strokeRect(3,3,122,90)});
+const crateMat=new THREE.MeshLambertMaterial({map:crateTex}),metalMat=new THREE.MeshLambertMaterial({map:crateTex,color:0x8ea4a8}),ventMat=new THREE.MeshBasicMaterial({map:ventTex});
+function addCrate(x,z,w,h,d,movable,mt,base=0){const m=solid(x,base+h/2,z,w,h,d,0xffffff),e=solids[solids.length-1];
+ if(m){m.material=mt;m.children.forEach(c=>{c.visible=false});m.userData.keep=true;m.castShadow=m.receiveShadow=true}
+ e.m=m;e.movable=movable;return e}
+// a pipe you can grab: an invisible box for touching, a round pipe to look at
+function pipe(x,y,z,len,axis,r,color){const w=axis==='x'?len:r*2,h=axis==='y'?len:r*2,d=axis==='z'?len:r*2,m=solid(x,y,z,w,h,d,0xffffff),e=solids[solids.length-1];
+ if(m){m.material=ghost();m.children.forEach(c=>{c.visible=false})}e.m=m;
+ const orient=o=>{if(axis==='x')o.rotation.z=Math.PI/2;if(axis==='z')o.rotation.x=Math.PI/2};
+ const body=new THREE.Mesh(new THREE.CylinderGeometry(r,r,len,12),new THREE.MeshLambertMaterial({color}));body.position.set(x,y,z);orient(body);dec(body);S.add(body);
+ for(const t of[-.38,0,.38]){const ring=new THREE.Mesh(new THREE.CylinderGeometry(r*1.28,r*1.28,.1,12),new THREE.MeshLambertMaterial({color:0x4a4d4c}));
+  ring.position.set(x+(axis==='x'?t*len:0),y+(axis==='y'?t*len:0),z+(axis==='z'?t*len:0));orient(ring);dec(ring);S.add(ring)}}
+const foot=(side,pos,half,depth)=>side===0?[-29.99,-30+depth,pos-half,pos+half]:side===1?[30-depth,29.99,pos-half,pos+half]:[pos-half,pos+half,-39.99,-40+depth];
+const along=(side,pos,off)=>side===0?[-30+off,pos]:side===1?[30-off,pos]:[pos,-40+off];
+const colors=[0x8d9492,0xa0583c,0xc9b36a,0x5f7a6a,0x6f7775];
+for(const[side,count]of[[0,9],[1,9],[2,7]]){const lo=side<2?-38.5:-28,hi=side<2?4.5:28;
+ for(let i=0;i<count;i++){const pos=between(lo,hi),f=foot(side,pos,.16,.32);if(touching(f[0],f[1],f[2],f[3],0))continue;
+  const[x,z]=along(side,pos,.16);pipe(x,2.5,z,4.9,'y',.15,colors[Math.floor(rnd()*5)])}}
+for(let i=0;i<8;i++){const side=Math.floor(rnd()*3),len=between(3.5,8),lo=(side<2?-38:-27)+len/2,hi=(side<2?4:27)-len/2,pos=between(lo,hi),f=foot(side,pos,len/2,.32);
+ if(touching(f[0],f[1],f[2],f[3],0))continue;const[x,z]=along(side,pos,.16);pipe(x,[1.25,2.1,3.0][i%3],z,len,side<2?'z':'x',.14,colors[Math.floor(rnd()*5)])}
+// vents in the walls, on the floor and in the ceiling
+for(let i=0;i<14;i++){const side=Math.floor(rnd()*3),pos=between(side<2?-38:-27,side<2?4:27),f=foot(side,pos,.7,.3);if(touching(f[0],f[1],f[2],f[3],0))continue;
+ const m=new THREE.Mesh(new THREE.BoxGeometry(side<2?.06:1.3,.75,side<2?1.3:.06),ventMat);
+ m.position.set(side===0?-29.97:side===1?29.97:pos,between(1.5,3.3),side<2?pos:-39.97);dec(m);S.add(m)}
+for(let i=0;i<10;i++){const q=findSpot(1.2,1.2,.2);if(!q)continue;const m=new THREE.Mesh(new THREE.BoxGeometry(1.1,.04,1.1),ventMat);m.position.set(q.x,.045,q.z);dec(m);S.add(m)}
+function duct(x,z,len,axis){const m=new THREE.Mesh(new THREE.BoxGeometry(axis==='x'?len:.9,.7,axis==='z'?len:.9),new THREE.MeshLambertMaterial({color:0xa9aeaa}));m.position.set(x,4.42,z);dec(m);S.add(m);
+ for(let t=-len/2+2;t<len/2-1;t+=4){const g=new THREE.Mesh(new THREE.BoxGeometry(axis==='x'?1.1:.7,.04,axis==='z'?1.1:.7),ventMat);g.position.set(x+(axis==='x'?t:0),4.06,z+(axis==='z'?t:0));dec(g);S.add(g)}}
+duct(0,-14,19,'x');duct(-20,-7,22,'z');duct(20,-7,22,'z');
+// stacks you can climb, and crates you can shove around
+for(let i=0;i<6;i++){const q=findSpot(1.8,1.8,.8);if(!q)continue;addCrate(q.x,q.z,1.6,1.2,1.6,false,metalMat);addCrate(q.x+between(-.15,.15),q.z+between(-.15,.15),1.0,.9,1.0,false,crateMat,1.2)}
+for(let i=0;i<24;i++){const w=between(.85,1.35),d=between(.85,1.35),h=between(.75,1.1),q=findSpot(w,d,.8);if(q)addCrate(q.x,q.z,w,h,d,true,crateMat)}
+//MAP-END
+
+solid(-3.8,1.25,10.9,3.2,2.5,.2,0x55595a);
+const skin=mat(0xffffff),belly=mat(0xffffff),paw=mat(0xffffff),ear=mat(0xffffff);
+function arm(side){const g=new THREE.Group();
+ // a rounded paw: soft palm, three toe beans on top of pink pads
+ const pad=mat(0xe58f9b),ball=(m,r,x,y,z,sx,sy,sz)=>{const o=new THREE.Mesh(new THREE.SphereGeometry(r,16,12),m);o.position.set(x,y,z);o.scale.set(sx,sy,sz);g.add(o)};
+ ball(paw,.095,0,0,0,1,.55,1.05);
+ for(let i=-1;i<=1;i++){const x=i*.059,z=i?-.088:-.108;ball(paw,.041,x,-.004,z,1,.85,1.15);ball(pad,.021,x,-.035,z-.008,1,.45,1.1)}
+ ball(pad,.046,0,-.047,.012,1.15,.35,.9);
+ const seg=(a,b)=>new THREE.Mesh(new THREE.CylinderGeometry(a,b,1,8),skin);
+ const u=seg(.065,.08),f=seg(.045,.065),el=new THREE.Mesh(new THREE.SphereGeometry(.075,10,8),skin);S.add(g,u,f,el);
+ return{g,u,f,el,side,id:null,x:0,y:0,grip:null,normal:null,look:false}}
+const arms=[arm(-1),arm(1)];
+let L=.72;const FLING=2.2;let wasGripping=false;const trail=[];
+const panel=document.getElementById('colors');
+// name, coat, belly, paws, ears, eyes, pattern, marking colors
+const breeds=[
+ ['Orange Tabby','#e8953f','#e8953f','#e8953f','#e8953f','#9bc24a','stripes',['#b95f1c']],
+ ['Bombay','#1d1b1c','#2a2728','#1d1b1c','#1d1b1c','#f2b422'],
+ ['Siamese','#efe2c8','#f7eedc','#4a352b','#4a352b','#58a8e8'],
+ ['Russian Blue','#7f8b99','#9aa5b1','#8b96a3','#7f8b99','#5fbf6a'],
+ ['Calico','#f6f1e8','#fbf8f2','#f6f1e8','#d9822f','#c9a227','patches',['#d9822f','#2b2523']],
+ ['Tuxedo','#1f1e20','#f8f6f1','#f8f6f1','#1f1e20','#a6cf4f'],
+ ['Persian','#f7f3ec','#fffdf9','#f3ebe0','#f7f3ec','#e08a2c'],
+ ['Bengal','#d2994f','#ecd3a4','#d2994f','#b57c38','#8fbf45','spots',['#4a2c17']],
+ ['Maine Coon','#80593b','#cdb597','#cdb597','#63432c','#d8a932','stripes',['#3f2a1c']],
+ ['Somali','#b8693a','#d99b66','#b8693a','#8a4b2a','#b7b33a']];
+function coatMap(base,kind,marks){const c=document.createElement('canvas');c.width=c.height=128;const x=c.getContext('2d');x.fillStyle=base;x.fillRect(0,0,128,128);
+ x.globalAlpha=.35;x.lineWidth=1;for(let i=0;i<700;i++){const px=(i*53+i*i*7)%128,py=(i*31+i*i*3)%128;x.strokeStyle=i%2?'#ffffff':'#4a4038';x.beginPath();x.moveTo(px,py);x.lineTo(px+i%3-1,py+6);x.stroke()}x.globalAlpha=1;
+ const blob=(px,py,w,h,col)=>{x.fillStyle=col;x.beginPath();x.ellipse(px,py,w,h,0,0,7);x.fill()};
+ if(kind==='stripes')for(let i=0;i<6;i++){x.fillStyle=marks[0];x.fillRect(0,10+i*21,128,6)}
+ if(kind==='spots')for(let i=0;i<30;i++)blob((i*47)%128,(i*29+i*i*3)%128,6,4,marks[0]);
+ if(kind==='patches')[[20,35,22,18],[85,25,24,16],[55,80,20,22],[110,95,22,18],[15,110,18,14]].forEach((q,i)=>blob(...q,marks[i%2]));
+ return new THREE.CanvasTexture(c)}
+function wear(i){picked=breeds[i]?i:0;const b=breeds[i]||breeds[0];
+ for(const[m,base]of[[skin,b[1]],[belly,b[2]]]){if(m.map)m.map.dispose();m.map=coatMap(base,b[6],b[7]);m.needsUpdate=true}
+ for(const[m,base]of[[paw,b[3]],[ear,b[4]]]){if(m.map)m.map.dispose();m.map=coatMap(base);m.needsUpdate=true}iris.color.set(b[5]);line.color.set(i===1||i===5?'#f3a9b4':'#2a1d1a');
+ [...panel.children].forEach((e,n)=>e.setAttribute('aria-pressed',n===i));
+ dress(breeds[i]?i:0);
+ try{localStorage.setItem('breed',i)}catch(e){}}
+breeds.forEach((b,i)=>{const e=document.createElement('button');e.innerHTML='<i style="background:linear-gradient(135deg,'+b[1]+' 50%,'+(b[7]?b[7][0]:b[3])+' 50%)"></i>'+b[0];e.onclick=()=>wear(i);panel.appendChild(e)});
+document.getElementById('colorbtn').onclick=()=>{panel.hidden=!panel.hidden;hint.hidden=true};
+let picked=0,power=1,onWall=false,mantled=false;
+// keep a point
